@@ -1,0 +1,236 @@
+from datetime import datetime
+import uuid
+import pandas as pd
+import streamlit as st
+from supabase import Client, create_client
+
+st.set_page_config(
+    page_title="Warehouse Entry & Complaint Desk", page_icon="📦", layout="wide"
+)
+
+# --- 1. Supabase Connection ---
+SUPABASE_URL = st.secrets["SUPABASE_URL"]
+SUPABASE_KEY = st.secrets["SUPABASE_KEY"]
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+
+@st.cache_data(ttl=60)
+def load_products():
+  res = supabase.table("products").select("*").execute()
+  return pd.DataFrame(res.data) if res.data else pd.DataFrame()
+
+
+def load_recent_logs(limit=15):
+  res = (
+      supabase.table("inventory_logs")
+      .select(
+          "log_id, product_id, stock_quantity_raw, stock_quantity_clean,"
+          " transaction_type, warehouse_location, data_status,"
+          " verification_status, last_updated"
+      )
+      .order("last_updated", desc=True)
+      .limit(limit)
+      .execute()
+  )
+  return pd.DataFrame(res.data) if res.data else pd.DataFrame()
+
+
+st.title("📦 Warehouse Stock Entry & Complaint Box")
+st.caption(
+    "Pushes clean raw entry to `inventory_logs` (audit columns left blank for"
+    " pipeline) + logs linked complaints separately."
+)
+
+# --- 2. Load Products & Thresholds ---
+products_df = load_products()
+
+if products_df.empty:
+  st.warning(
+      "Could not load `products` table. Check connection or table rows."
+  )
+  product_options = [f"PROD-{i}" for i in range(1, 26)]
+  prod_meta = {}
+else:
+  id_col = (
+      "product_id" if "product_id" in products_df.columns else products_df.columns[0]
+  )
+  product_options = products_df[id_col].astype(str).tolist()
+  prod_meta = products_df.set_index(id_col).to_dict(orient="index")
+
+col_left, col_right = st.columns([1.2, 1])
+
+with col_left:
+  st.subheader("1. Warehouse Stock Entry")
+  selected_product = st.selectbox("Select Product", options=product_options)
+
+  # Try reading min/max stock if present in products table; fallback to 15 / 500
+  meta = prod_meta.get(selected_product, {})
+  min_stock = int(
+      meta.get("min_stock") or meta.get("reorder_level") or 15
+  )
+  max_stock = int(
+      meta.get("max_stock") or 500
+  )
+  prod_name = meta.get("product_name", "")
+
+  if prod_name:
+    st.info(
+        f"**{prod_name}** (`{selected_product}`) | Reference Range: **Min ="
+        f" {min_stock}** | **Max = {max_stock}**"
+    )
+  else:
+    st.info(
+        f"**{selected_product}** | Reference Range: **Min = {min_stock}** |"
+        f" **Max = {max_stock}**"
+    )
+
+  custom_log_id = st.text_input(
+      "Log ID (auto-generated if left blank)",
+      value=f"LOG-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{str(uuid.uuid4())[:4].upper()}",
+  )
+
+  transaction_type = st.selectbox(
+      "Transaction Type",
+      options=["Inbound", "Outbound", "Adjustment", "Return"],
+  )
+
+  warehouse_location = st.selectbox(
+      "Warehouse Location",
+      options=[
+          "Kolkata Hub",
+          "Mumbai Hub",
+          "Delhi Hub",
+          "Bangalore Hub",
+          "Other / Zone",
+      ],
+  )
+
+  # Allow negative, zero, below min, or above max for edge-case testing
+  stock_quantity_raw = st.number_input(
+      "Stock Quantity Raw (allows edge cases like -15, 10, 1000)",
+      min_value=-100000,
+      max_value=100000,
+      value=10,
+      step=1,
+  )
+
+  # --- Soft Edge-Case Detection (Does NOT block submission) ---
+  edge_flags = []
+  if stock_quantity_raw < 0:
+    edge_flags.append(f"Negative Stock ({stock_quantity_raw} < 0)")
+  if stock_quantity_raw < min_stock:
+    edge_flags.append(f"Below Min Stock ({stock_quantity_raw} < {min_stock})")
+  if stock_quantity_raw > max_stock:
+    edge_flags.append(f"Above Max Stock ({stock_quantity_raw} > {max_stock})")
+  if transaction_type == "Inbound" and stock_quantity_raw < 0:
+    edge_flags.append("Transaction Mismatch: Inbound with negative quantity")
+  if transaction_type == "Outbound" and stock_quantity_raw > max_stock:
+    edge_flags.append("Transaction Mismatch: Outbound exceeding max stock")
+
+  if edge_flags:
+    st.warning("⚠️ **Edge Case Detected:** " + " | ".join(edge_flags))
+  else:
+    st.success("✅ Quantity is within normal reference bounds.")
+
+with col_right:
+  st.subheader("2. Complaint Box (Separate Escalation)")
+  raise_complaint = st.checkbox(
+      "Register Complaint for this Log ID",
+      value=bool(edge_flags),
+      help=(
+          "Keeps free-form remarks & attachments out of `inventory_logs` table."
+      ),
+  )
+
+  complaint_id = f"CMP-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:5].upper()}"
+  complaint_reason = ""
+  evidence_file = None
+  camera_photo = None
+
+  if raise_complaint:
+    st.markdown(f"**Complaint Ticket ID:** `{complaint_id}` → Linked to **`{custom_log_id}`**")
+    complaint_reason = st.text_area(
+        "Warehouse / Auditor Complaint Summary (for verification desk)",
+        placeholder=(
+            "e.g., Min 15, Max 500, recorded 10; 200 received, 100 damaged in"
+            " transit / quarantine."
+        ),
+        height=90,
+    )
+    upload_mode = st.radio(
+        "Attach Screenshot / Photo Evidence",
+        options=["Upload File (Screenshot / Image)", "Capture via Camera"],
+        horizontal=True,
+    )
+    if upload_mode == "Upload File (Screenshot / Image)":
+      evidence_file = st.file_uploader(
+          "Upload screenshot or item/delivery photo",
+          type=["png", "jpg", "jpeg", "webp"],
+      )
+    else:
+      camera_photo = st.camera_input("Take photo of item / hardware / delivery")
+
+st.divider()
+
+# --- 3. Push to Supabase ---
+if st.button("🚀 Push Entry to `inventory_logs`", type="primary"):
+  try:
+    now_iso = datetime.now().isoformat()
+
+    # Strictly core columns; leave clean/status/verification columns unset (NULL)
+    payload = {
+        "log_id": custom_log_id.strip(),
+        "product_id": selected_product,
+        "stock_quantity_raw": int(stock_quantity_raw),
+        "stock_quantity_clean": None,
+        "transaction_type": transaction_type,
+        "warehouse_location": warehouse_location,
+        "data_status": None,
+        "verification_status": None,
+        "last_updated": now_iso,
+    }
+
+    res = supabase.table("inventory_logs").insert(payload).execute()
+    st.success(f"Pushed `{custom_log_id}` to `inventory_logs`!")
+
+    # Separate Complaint Box Receipt (outside inventory_logs table)
+    if raise_complaint:
+      file_name = None
+      if evidence_file is not None:
+        file_name = evidence_file.name
+      elif camera_photo is not None:
+        file_name = f"{complaint_id}_camera.jpg"
+
+      st.session_state.setdefault("complaints_log", []).insert(
+          0,
+          {
+              "complaint_id": complaint_id,
+              "log_id": custom_log_id.strip(),
+              "product_id": selected_product,
+              "raw_qty": int(stock_quantity_raw),
+              "flags": ", ".join(edge_flags) if edge_flags else "Manual Flag",
+              "reason": complaint_reason.strip() or "(No text note entered)",
+              "evidence": file_name or "No attachment",
+              "status": "Registered — Pending Audit Call/Verification",
+              "timestamp": now_iso,
+          },
+      )
+      st.info(
+          f"📋 Complaint `{complaint_id}` registered for Log ID"
+          f" `{custom_log_id}` (kept separate from `inventory_logs`)."
+      )
+
+  except Exception as e:
+    st.error(f"Insert failed: {e}")
+
+# --- 4. Live Views ---
+st.subheader("3. Live `inventory_logs` (Latest 15 Rows)")
+logs_df = load_recent_logs(15)
+if not logs_df.empty:
+  st.dataframe(logs_df, use_container_width=True)
+else:
+  st.info("No rows found in `inventory_logs`.")
+
+if st.session_state.get("complaints_log"):
+  st.subheader("4. Session Complaint Queue (Separate from Database Table)")
+  st.dataframe(pd.DataFrame(st.session_state["complaints_log"]), use_container_width=True)
