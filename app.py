@@ -34,19 +34,21 @@ def load_recent_logs(limit=15):
   )
   return pd.DataFrame(res.data) if res.data else pd.DataFrame()
 
+
 def get_next_log_id(start_from=702):
-    res = supabase.table("inventory_logs").select("log_id").execute()
-    max_num = start_from - 1
-    if res.data:
-        for row in res.dat: 
-            raw_id = str(row.get("log_id", "")).strip()
-            digits = "".joim(ch for ch in raw_id if ch.isdigit())
-            if digits:
-                val = int(digits)
-                if val >= start_from and val> max_num:
-                    max_num = val
-                    
-    return str(max_num + 1)
+  res = supabase.table("inventory_logs").select("log_id").execute()
+  max_num = start_from - 1
+
+  if res.data:
+    for row in res.data:
+      raw_id = str(row.get("log_id", "")).strip()
+      digits = "".join(ch for ch in raw_id if ch.isdigit())
+      if digits:
+        val = int(digits)
+        if val >= start_from and val > max_num:
+          max_num = val
+
+  return str(max_num + 1)
 
 
 st.title("📦 Warehouse Stock Entry & Complaint Box")
@@ -96,8 +98,8 @@ with col_left:
         f" **Max = {max_stock}**"
     )
 
-  default_log_id = get_next_log_id(start_from_702)
-  custom_log_id = st.text.input(
+  default_log_id = get_next_log_id(start_from=702)
+  custom_log_id = st.text_input(
       "Log ID",
       value=default_log_id,
   )
