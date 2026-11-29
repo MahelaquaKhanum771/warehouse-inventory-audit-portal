@@ -96,10 +96,10 @@ with col_left:
         f" **Max = {max_stock}**"
     )
 
-default_log_id = get_next_log_id(start_from_702)
-custom_log_id = st.text.input(
-    "Log ID",
-    value=default_log_id,
+  default_log_id = get_next_log_id(start_from_702)
+  custom_log_id = st.text.input(
+      "Log ID",
+      value=default_log_id,
   )
 
   transaction_type = st.selectbox(
