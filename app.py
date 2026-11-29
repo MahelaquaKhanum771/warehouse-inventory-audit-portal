@@ -37,8 +37,8 @@ def load_recent_logs(limit=15):
 
 st.title("📦 Warehouse Stock Entry & Complaint Box")
 st.caption(
-    "Pushes clean raw entry to `inventory_logs` (audit columns left blank for"
-    " pipeline) + logs linked complaints separately."
+    "Pushes raw stock entries to inventory_logs (leaving audit and clean fields"
+    " for backend/AI processing) and logs linked complaints separately."
 )
 
 # --- 2. Load Products & Thresholds ---
@@ -46,13 +46,15 @@ products_df = load_products()
 
 if products_df.empty:
   st.warning(
-      "Could not load `products` table. Check connection or table rows."
+      "Could not load products table. Check database connection or table rows."
   )
   product_options = [f"PROD-{i}" for i in range(1, 26)]
   prod_meta = {}
 else:
   id_col = (
-      "product_id" if "product_id" in products_df.columns else products_df.columns[0]
+      "product_id"
+      if "product_id" in products_df.columns
+      else products_df.columns[0]
   )
   product_options = products_df[id_col].astype(str).tolist()
   prod_meta = products_df.set_index(id_col).to_dict(orient="index")
@@ -63,14 +65,10 @@ with col_left:
   st.subheader("1. Warehouse Stock Entry")
   selected_product = st.selectbox("Select Product", options=product_options)
 
-  # Try reading min/max stock if present in products table; fallback to 15 / 500
+  # Read min/max stock if present in products table; fallback to 15 / 500
   meta = prod_meta.get(selected_product, {})
-  min_stock = int(
-      meta.get("min_stock") or meta.get("reorder_level") or 15
-  )
-  max_stock = int(
-      meta.get("max_stock") or 500
-  )
+  min_stock = int(meta.get("min_stock") or meta.get("reorder_level") or 15)
+  max_stock = int(meta.get("max_stock") or 500)
   prod_name = meta.get("product_name", "")
 
   if prod_name:
@@ -85,8 +83,11 @@ with col_left:
     )
 
   custom_log_id = st.text_input(
-      "Log ID (auto-generated if left blank)",
-      value=f"LOG-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{str(uuid.uuid4())[:4].upper()}",
+      "Log ID",
+      value=(
+          f"LOG-{datetime.now().strftime('%Y%m%d-%H%M%S')}-"
+          f"{str(uuid.uuid4())[:4].upper()}"
+      ),
   )
 
   transaction_type = st.selectbox(
@@ -107,7 +108,7 @@ with col_left:
 
   # Allow negative, zero, below min, or above max for edge-case testing
   stock_quantity_raw = st.number_input(
-      "Stock Quantity Raw (allows edge cases like -15, 10, 1000)",
+      "Stock Quantity Raw",
       min_value=-100000,
       max_value=100000,
       value=10,
@@ -138,22 +139,29 @@ with col_right:
       "Register Complaint for this Log ID",
       value=bool(edge_flags),
       help=(
-          "Keeps free-form remarks & attachments out of `inventory_logs` table."
+          "Keeps free-form remarks and attachments separate from the"
+          " inventory_logs table."
       ),
   )
 
-  complaint_id = f"CMP-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:5].upper()}"
+  complaint_id = (
+      f"CMP-{datetime.now().strftime('%Y%m%d')}-"
+      f"{str(uuid.uuid4())[:5].upper()}"
+  )
   complaint_reason = ""
   evidence_file = None
   camera_photo = None
 
   if raise_complaint:
-    st.markdown(f"**Complaint Ticket ID:** `{complaint_id}` → Linked to **`{custom_log_id}`**")
+    st.markdown(
+        f"**Complaint Ticket ID:** `{complaint_id}` → Linked to"
+        f" **`{custom_log_id}`**"
+    )
     complaint_reason = st.text_area(
-        "Warehouse / Auditor Complaint Summary (for verification desk)",
+        "Warehouse / Auditor Complaint Summary",
         placeholder=(
-            "e.g., Min 15, Max 500, recorded 10; 200 received, 100 damaged in"
-            " transit / quarantine."
+            "Describe the discrepancy, damaged units, quarantine action, or"
+            " delivery issue..."
         ),
         height=90,
     )
@@ -168,16 +176,16 @@ with col_right:
           type=["png", "jpg", "jpeg", "webp"],
       )
     else:
-      camera_photo = st.camera_input("Take photo of item / hardware / delivery")
+      camera_photo = st.camera_input("Capture photo of item, hardware, or delivery")
 
 st.divider()
 
 # --- 3. Push to Supabase ---
-if st.button("🚀 Push Entry to `inventory_logs`", type="primary"):
+if st.button("🚀 Push Entry to inventory_logs", type="primary"):
   try:
     now_iso = datetime.now().isoformat()
 
-    # Strictly core columns; leave clean/status/verification columns unset (NULL)
+    # Core columns only; leave clean/status/verification columns as NULL
     payload = {
         "log_id": custom_log_id.strip(),
         "product_id": selected_product,
@@ -190,8 +198,8 @@ if st.button("🚀 Push Entry to `inventory_logs`", type="primary"):
         "last_updated": now_iso,
     }
 
-    res = supabase.table("inventory_logs").insert(payload).execute()
-    st.success(f"Pushed `{custom_log_id}` to `inventory_logs`!")
+    supabase.table("inventory_logs").insert(payload).execute()
+    st.success(f"Pushed {custom_log_id} to inventory_logs.")
 
     # Separate Complaint Box Receipt (outside inventory_logs table)
     if raise_complaint:
@@ -211,26 +219,27 @@ if st.button("🚀 Push Entry to `inventory_logs`", type="primary"):
               "flags": ", ".join(edge_flags) if edge_flags else "Manual Flag",
               "reason": complaint_reason.strip() or "(No text note entered)",
               "evidence": file_name or "No attachment",
-              "status": "Registered — Pending Audit Call/Verification",
+              "status": "Registered - Pending Verification",
               "timestamp": now_iso,
           },
       )
       st.info(
-          f"📋 Complaint `{complaint_id}` registered for Log ID"
-          f" `{custom_log_id}` (kept separate from `inventory_logs`)."
+          f"Complaint {complaint_id} registered for Log ID {custom_log_id}."
       )
 
   except Exception as e:
     st.error(f"Insert failed: {e}")
 
 # --- 4. Live Views ---
-st.subheader("3. Live `inventory_logs` (Latest 15 Rows)")
+st.subheader("3. Live inventory_logs (Latest 15 Rows)")
 logs_df = load_recent_logs(15)
 if not logs_df.empty:
   st.dataframe(logs_df, use_container_width=True)
 else:
-  st.info("No rows found in `inventory_logs`.")
+  st.info("No rows found in inventory_logs.")
 
 if st.session_state.get("complaints_log"):
   st.subheader("4. Session Complaint Queue (Separate from Database Table)")
-  st.dataframe(pd.DataFrame(st.session_state["complaints_log"]), use_container_width=True)
+  st.dataframe(
+      pd.DataFrame(st.session_state["complaints_log"]), use_container_width=True
+  )
