@@ -114,9 +114,9 @@ with col_left:
       "Warehouse Location",
       options=[
           "WH-MUM-02",
-          "KOL-01",
-          "DEL-03",
-          "BLR-04",
+          "WH-KOL-01",
+          "WH-DEL-03",
+          "WH-BLR-04",
       ],
   )
 
