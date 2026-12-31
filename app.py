@@ -43,14 +43,14 @@ def get_next_log_id(prefix="LOG-", start_from=704, pad=3):
     for row in res.data:
       raw_id = str(row.get("log_id", "")).strip().upper()
       if raw_id.startswith(prefix.upper()):
-        digits = "".join(ch for ch in raw_id[len(prefix) :] if ch.isdigit())
-        if digits:
-          val = int(digits)
-          if val >= start_from and val > max_num:
+        suffix = raw_id[len(prefix) :]
+        # Ignore timestamp-style IDs (e.g. 20261129073425872); only track short serials
+        if suffix.isdigit() and len(suffix) <= 4:
+          val = int(suffix)
+          if start_from <= val <= 9999 and val > max_num:
             max_num = val
 
   return f"{prefix.upper()}{max_num + 1:0{pad}d}"
-
 
 st.title("📦 Warehouse Stock Entry & Complaint Box")
 st.caption(
