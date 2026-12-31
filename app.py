@@ -35,20 +35,21 @@ def load_recent_logs(limit=15):
   return pd.DataFrame(res.data) if res.data else pd.DataFrame()
 
 
-def get_next_log_id(start_from=702):
+def get_next_log_id(prefix="LOG-", start_from=704, pad=3):
   res = supabase.table("inventory_logs").select("log_id").execute()
   max_num = start_from - 1
 
   if res.data:
     for row in res.data:
-      raw_id = str(row.get("log_id", "")).strip()
-      digits = "".join(ch for ch in raw_id if ch.isdigit())
-      if digits:
-        val = int(digits)
-        if val >= start_from and val > max_num:
-          max_num = val
+      raw_id = str(row.get("log_id", "")).strip().upper()
+      if raw_id.startswith(prefix.upper()):
+        digits = "".join(ch for ch in raw_id[len(prefix) :] if ch.isdigit())
+        if digits:
+          val = int(digits)
+          if val >= start_from and val > max_num:
+            max_num = val
 
-  return str(max_num + 1)
+  return f"{prefix.upper()}{max_num + 1:0{pad}d}"
 
 
 st.title("📦 Warehouse Stock Entry & Complaint Box")
@@ -98,7 +99,7 @@ with col_left:
         f" **Max = {max_stock}**"
     )
 
-  default_log_id = get_next_log_id(start_from=702)
+  default_log_id = get_next_log_id(prefix="LOG-", start_from=704, pad=3)
   custom_log_id = st.text_input(
       "Log ID",
       value=default_log_id,
@@ -106,17 +107,16 @@ with col_left:
 
   transaction_type = st.selectbox(
       "Transaction Type",
-      options=["Inbound", "Outbound", "Adjustment", "Return"],
+      options=["INBOUND", "OUTBOUND", "ADJUSTMENT", "RETURN"],
   )
 
   warehouse_location = st.selectbox(
       "Warehouse Location",
       options=[
-          "Kolkata Hub",
-          "Mumbai Hub",
-          "Delhi Hub",
-          "Bangalore Hub",
-          "Other / Zone",
+          "WH-MUM-02",
+          "KOL-01",
+          "DEL-03",
+          "BLR-04",
       ],
   )
 
@@ -137,10 +137,10 @@ with col_left:
     edge_flags.append(f"Below Min Stock ({stock_quantity_raw} < {min_stock})")
   if stock_quantity_raw > max_stock:
     edge_flags.append(f"Above Max Stock ({stock_quantity_raw} > {max_stock})")
-  if transaction_type == "Inbound" and stock_quantity_raw < 0:
-    edge_flags.append("Transaction Mismatch: Inbound with negative quantity")
-  if transaction_type == "Outbound" and stock_quantity_raw > max_stock:
-    edge_flags.append("Transaction Mismatch: Outbound exceeding max stock")
+  if transaction_type == "INBOUND" and stock_quantity_raw < 0:
+    edge_flags.append("Transaction Mismatch: INBOUND with negative quantity")
+  if transaction_type == "OUTBOUND" and stock_quantity_raw > max_stock:
+    edge_flags.append("Transaction Mismatch: OUTBOUND exceeding max stock")
 
   if edge_flags:
     st.warning("⚠️ **Edge Case Detected:** " + " | ".join(edge_flags))
@@ -201,7 +201,7 @@ if st.button("🚀 Push Entry to inventory_logs", type="primary"):
 
     # Core columns only; leave clean/status/verification columns as NULL
     payload = {
-        "log_id": custom_log_id.strip(),
+        "log_id": custom_log_id.strip().upper(),
         "product_id": selected_product,
         "stock_quantity_raw": int(stock_quantity_raw),
         "stock_quantity_clean": None,
@@ -213,7 +213,7 @@ if st.button("🚀 Push Entry to inventory_logs", type="primary"):
     }
 
     supabase.table("inventory_logs").insert(payload).execute()
-    st.success(f"Pushed {custom_log_id} to inventory_logs.")
+    st.success(f"Pushed {payload['log_id']} to inventory_logs.")
 
     # Separate Complaint Box Receipt (outside inventory_logs table)
     if raise_complaint:
@@ -227,7 +227,7 @@ if st.button("🚀 Push Entry to inventory_logs", type="primary"):
           0,
           {
               "complaint_id": complaint_id,
-              "log_id": custom_log_id.strip(),
+              "log_id": payload["log_id"],
               "product_id": selected_product,
               "raw_qty": int(stock_quantity_raw),
               "flags": ", ".join(edge_flags) if edge_flags else "Manual Flag",
@@ -238,7 +238,7 @@ if st.button("🚀 Push Entry to inventory_logs", type="primary"):
           },
       )
       st.info(
-          f"Complaint {complaint_id} registered for Log ID {custom_log_id}."
+          f"Complaint {complaint_id} registered for Log ID {payload['log_id']}."
       )
 
   except Exception as e:
